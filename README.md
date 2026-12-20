@@ -1,142 +1,94 @@
 # wechat-apfs-dedupe
 
-> **Mac 微信附件 APFS 写时复制（Copy-on-Write）无损去重工具 & AI Skill**
->
-> 专治 Mac 用户的两大高频痛点：**① 同一个文件在 Spotlight 搜索出 3 份（本地工作区 + 微信附件 + 网盘备份）容易误改错版本**；**② 微信把你发给客户的本地文件原封不动再存一份，导致微信目录膨胀到几十 GB**。
+**利用 macOS APFS 写时复制（Copy-on-Write）特性，无损消除 Mac 微信附件与本地工作目录之间的重复占盘，并附带 AI Agent 一键向导 Skill。**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![macOS APFS](https://img.shields.io/badge/macOS-APFS%20Clone-brightgreen)
-![Zero AI Token Cost](https://img.shields.io/badge/Runtime-Pure%20Python%20(0%20Token)-orange)
+![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue)
+![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-lightgrey)
+![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 
 ---
 
-## 一、为什么会有这个项目？（Mac 用户的共同痛点）
+## 为什么需要这个工具？
 
-在 V2EX、知乎等社区中，**“Mac 版微信占用几十甚至上百 GB 空间、自带清理形同虚设”**常年是吐槽榜首。实际使用中，很多职场人还会遇到一个更隐蔽的困扰：
+在 macOS 上高频使用微信办公，几乎都会掉进同一个存储与检索陷阱：
 
-1. **同一个文件在电脑里“分身三份”**：
-   - **第 1 份**：你自己的工作目录（例如 `~/Documents/业务/某项目方案.docx`）
-   - **第 2 份**：发给客户后，微信自动落盘在聊天附件目录（`~/Library/Containers/com.tencent.xinWeChat/.../msg/file/YYYY-MM/某项目方案.docx`）
-   - **第 3 份**：自动同步到网盘（如 Google Drive / OneDrive 在 `~/Library/CloudStorage/` 下的云端映射）
-2. **搜索容易改错版本**：用 macOS 聚焦搜索（Spotlight）找文件时，3 份全都会跳出来。一不小心打开并修改了微信缓存里的那份，结果自己工作目录里的原稿根本没更新。
-3. **本地白白存了两份**：网盘如果开了“流式传输”不怎么占本地空间还好，但微信附件实打实又占了一倍本地 SSD 空间；可如果手动删掉微信附件，又怕影响聊天记录回看。
+1. **同一份文件被本地 SSD 重复存储，微信动辄膨胀到数十上百 GB**
+   每当把 `~/Documents` 里几十 MB 的标书、合同、PDF 或压缩包通过微信发给客户，微信都会将它原封不动再拷贝一份存进自己的沙盒目录（`msg/file/YYYY-MM/`）。同一个文件多发几个群，本地就多存几份冗余副本。微信自带的“存储空间管理”不会与本地工作目录做去重关联，久而久之，硬盘空间被大量重复数据白白吃掉。
+2. **软链接会断链，硬链接会串改，想省空间却无从下手**
+   - 用 **软链接（Symlink）/ 替身**：macOS 版微信运行在 App Sandbox 沙盒内，跨目录软链接常被权限拦截导致打不开；一旦整理、重命名或移动本地文件夹，微信里的链接立刻失效。
+   - 用 **硬链接（Hardlink）**：两边指向同一份文件实体，本地文档升级改版后，微信历史聊天记录里的旧文件也会同步变成新版；反过来若在微信端误改或覆盖，还会污染本地原稿。
+3. **Spotlight 搜索出多份副本，极易改错版本**
+   本地工作目录一份、微信沙盒一份、网盘（Google Drive / OneDrive）同步目录再映射一份——使用 `Command + Space` 全局搜索文件名时，三份结果同时出现。稍不留神打开并修改了微信缓存里的副本，工作目录里的正式原稿却毫发无损，导致版本错乱。
 
-**传统方案为什么不好用？**
+### 本项目的解法
 
-| 方案 | 能否省空间 | 改/删本地原件是否安全 | 微信沙盒兼容性 | 缺点 |
-| :--- | :---: | :---: | :---: | :--- |
-| 微信自带清理 | 部分 | 安全 | 原生 | 经常“薛定谔的 0KB”，历史发过的本地同款文件不会自动关联去重 |
-| 软链接（Symlink）/ 替身 | 能 | 极易断链 | **差（沙盒易拦截）** | macOS 微信运行在 App Sandbox 内，跨目录软链接常打不开；本地移动/改名即失效 |
-| 硬链接（Hardlink） | 能 | **危险（互相覆盖）** | 可用 | 本地升级改版后，微信历史记录里的旧快照也会跟着变；微信端误改会污染工作原稿 |
-| **APFS 克隆（`cp -c`，本项目）** | **能** | **完全独立、互不污染** | **完美兼容** | 逻辑上是两个完全独立的文件，仅在内容一模一样时共享同一份底层物理数据块 |
+在同为 APFS 格式的系统卷上，`wechat-apfs-dedupe` 通过精确的 **文件大小 + SHA-256 哈希** 校验，找出微信附件目录中与本地工作目录（或微信内部）**内容完全一致**的副本，并使用 macOS 原生 **APFS 写时复制克隆（`cp -c`）** 进行原子替换：
 
----
+- **物理空间只占 1 份**：底层共享同一份 APFS 数据块，直接释放重复占用的可用磁盘空间；
+- **逻辑文件完全独立**：两边仍是各自独立的目录入口与 inode，后续任意一方修改、移动或删除，**永不断链、互不污染**；
+- **零侵入、纯本地**：零第三方依赖，不修改微信数据库，不读取或触发下载 iCloud 云端占位文件。
 
-## 二、核心疑问解答（Q&A）
-
-以下是发起本项目时最关心的 6 个核心问题，也是决定采用 **APFS 写时复制克隆** 的原因：
-
-### Q1：为什么搜索一个文件会出 3 份？怎么防止改错文件？
-因为 macOS Spotlight 默认会索引你的工作目录、微信容器目录以及 `~/Library/CloudStorage/` 下的网盘映射目录。
-**彻底解决方法（零风险，30 秒搞定）**：
-1. 打开 **系统设置 → 聚焦（Spotlight）→ 搜索隐私（Search Privacy...）**；
-2. 点击 `+`（按 `Command + Shift + G` 粘贴路径），把以下两个目录加入隐私排除列表：
-   - 微信目录：`~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files`（旧版微信可添加 `com.tencent.xinWeChat`）
-   - 网盘本地映射目录：如 `~/Library/CloudStorage/GoogleDrive-你的账号`（或整个 `~/Library/CloudStorage`）
-3. **效果**：以后搜索文件名**只会返回你工作目录里的唯一原件**，彻底杜绝误开/误改副本；同时**完全不影响**微信正常收发与网盘后台自动备份。
+| 方案对比 | 释放重复空间 | 本地改/删安全度 | 微信沙盒兼容性 | 移动/改名抗断链 |
+| :--- | :---: | :---: | :---: | :---: |
+| 微信自带清理 | 有限（不与本地文档去重） | 安全 | 原生 | 适用 |
+| 软链接 / 替身 | 支持 | 易断链 | **差（沙盒易拦截）** | **差** |
+| 硬链接 | 支持 | **低（双向互相覆盖）** | 可用 | 支持 |
+| **APFS 克隆（本项目）** | **支持** | **高（写时复制完全独立）** | **完美兼容** | **支持** |
 
 ---
 
-### Q2：两边哈希值一样时，我修改/升级了本地源文件，微信里的会同步变吗？会断链失效吗？
-**既不会同步变，也不会断链失效。**
-APFS 克隆采用“写时复制（Copy-on-Write）”。当你修改本地工作目录里的文件时，系统会把修改后的新数据块写到新位置，你的本地文件变成新版，而微信聊天记录里保留的依然是你当时发给客户的旧版快照，两边都能正常打开。
+## 核心特性
 
-### Q3：我删除了本地源文件，微信里的内容会同步删除或失效吗？
-**不会同步删除，也不会失效。**
-底层物理数据块只要还有微信这一份在引用就不会被系统回收，微信里照常可以打开、转发。
-
-### Q4：我在微信里打开并修改了附件，会污染我的本地源文件吗？
-**绝对不会。**
-同样触发写时复制，修改只发生在微信沙盒内部的那一份上，你工作目录里的原件毫发无损。
-
-### Q5：我在微信里删除了附件或清理了缓存，会删掉我的本地源文件吗？
-**绝对不会。**
-删掉的只是微信侧的目录引用，你的本地源文件依然安全存在。
-
-### Q6：我已经开启了 iCloud“优化 Mac 储存空间”，云端占位文件能去重吗？
-**不能，而且本脚本会刻意跳过它们。**
-当 `~/Documents` 里的旧文件已被释放到 iCloud 云端（本地仅剩 0 字节的 `.icloud` 或带 `SF_DATALESS` 标志的占位文件）时：
-1. 如果强行读取它们计算哈希，会触发 macOS 从 iCloud 疯狂往本地回下载，瞬间塞爆硬盘；
-2. 即使算完哈希，本地也没有物理数据块可供微信共享。
-因此本脚本会在 `os.lstat` 阶段直接跳过所有云端占位文件，**绝不触发 iCloud 下载**。对于原件已安全备份在 iCloud/网盘的历史微信附件，直接在微信自带“存储空间管理”中定期清理即可。
+- **双版本微信路径自动探测**：兼容新版 Mac 微信（4.x `xwechat_files/*/msg/file`）与旧版（`WeChat Files` / `MessageTemp`），支持 `--discover` 只读诊断。
+- **严防 iCloud 自动回下载**：在 `os.lstat` 与读取前双重拦截 `.icloud` 后缀和 `SF_DATALESS`（`0x40000000`）云端占位标志，绝不触发 iCloud 静默拉取。
+- **企业级安全护栏**：`fcntl.flock` 并发锁防重入、5 分钟修改静默窗避开传输中文件、临时目录克隆后全量哈希校验 + 微秒级二次 TOCTOU 复核 + `os.replace` 原子替换。
+- **秒级增量定时维护**：首次 `--full` 全量清理后，可通过 `launchd` 每天凌晨仅扫描最近 2 个月目录并命中本地状态缓存，数秒静默完成。
+- **内置 AI Agent Skill**：提供标准 [`skills/wechat-apfs-dedupe/SKILL.md`](skills/wechat-apfs-dedupe/SKILL.md)，可直接在 Codex、Gemini CLI、Claude Code、Antigravity 中通过自然语言向导式完成配置。
 
 ---
 
-## 三、脱敏实测效果参考
+## 快速开始
 
-以下为一台开启了 iCloud 优化存储的 Mac（APFS 卷，初始可用空间 `110 GiB`）的真实实测数据（已脱敏）：
+### 方式一：通过 AI Agent Skill 向导运行（推荐）
 
-- **扫描前体量**：
-  - 微信总目录（`xwechat_files`）：`162,472` 个文件，实际占盘 **43.80 GB**
-  - 其中附件目录（`msg/file`）：`10,695` 个文件，实际占盘 **24.32 GB**（其余约 19.48 GB 为图片/视频/缓存）
-  - 本地 `~/Documents`：扫描 `105,228` 个本地可用文件（安全跳过 `709,442` 个 iCloud 云端占位文件）
-- **首次全量去重执行结果（`--full`）**：
-  - 匹配到与本地 `~/Documents` 哈希完全一致的附件：**977 个（3.96 GB）**
-  - 匹配到微信内部自身重复发送的附件：**23 个（141.78 MB）**
-  - 实际无损替换：**1,000 个文件（合计 4.10 GB）**，失败 `0`
-  - 磁盘可用空间：`110 GiB` → **`113 GiB`**（`Used` 从 `308 GiB` 降至 `306 GiB`）
-- **日常增量自动运行（`launchd` 每日 `02:30`）**：
-  - 仅扫描最近 2 个月附件目录并命中已去重缓存，实测单次增量扫描约 `235` 个文件，无需读写 `~/Documents` 原件即可静默结束。
+本项目内置了面向 AI 编程助手的标准化 Skill，适用于 **Codex / Gemini CLI / Claude Code / Antigravity**。所有文件扫描、哈希比对与克隆操作均在本地 Python 执行，**不将文件内容送入大模型上下文，不消耗额外 Token**。
 
-> 注：APFS 克隆后，访达（Finder）显示的文件夹“逻辑大小”不会变小（因为逻辑上两边仍是独立文件），真实节省的是硬盘的 **“可用空间（Available）”**。
-
----
-
-## 四、AI Agent 一键向导用法（推荐）
-
-本仓库内置了标准 Skill（[`skills/wechat-apfs-dedupe/SKILL.md`](skills/wechat-apfs-dedupe/SKILL.md)），适用于 **Codex / Gemini / Claude Code / Antigravity** 等主流本地 AI 编程助手。
-
-你无需手动研究参数，只需把仓库克隆到本地（或直接把 GitHub 地址发给你的 AI 助手）：
-
-```bash
-git clone https://github.com/qianchongyang/wechat-apfs-dedupe.git
-cd wechat-apfs-dedupe
-```
-
-然后直接对你的 AI 助手说：
-
-> 请读取 `skills/wechat-apfs-dedupe/SKILL.md`，按向导帮我：
-> 1. 自动探测我电脑上微信附件的实际路径与工作目录（`~/Documents`），确认是否同为 APFS 卷及 iCloud 占位情况；
-> 2. 先只读扫描预览（`--dry-run --full`），告诉我能省多少空间；
-> 3. 等我确认后再执行首次去重，并帮我配好每晚定时无感增量任务。
-
-AI 助手会全程调用本地 Python 脚本完成哈希比对与克隆（**0 大模型 token 消耗在文件内容上**），并在每一步危险操作前向你确认。
+1. 克隆仓库到本地：
+   ```bash
+   git clone https://github.com/qianchongyang/wechat-apfs-dedupe.git
+   cd wechat-apfs-dedupe
+   ```
+2. 在 AI 助手中发送以下指令（AI 将严格按“只读探测 → 干跑预览 → 确认执行 → 定时配置”向导推进）：
+   > 请读取 `skills/wechat-apfs-dedupe/SKILL.md`，按向导执行：
+   > 1. 自动探测本机微信附件路径与工作目录（`~/Documents`），核验 APFS 同卷与 iCloud 占位状态；
+   > 2. 运行 `--dry-run --full` 只读预览可释放空间；
+   > 3. 经确认后执行首次去重，并配置每晚 `launchd` 无感增量任务。
 
 ---
 
-## 五、手动命令行与定时任务指南
+### 方式二：命令行手动运行
 
-如果你习惯自己操作命令行：
-
-### 1. 环境探测（只读）
+#### 1. 环境探测（只读）
 ```bash
 python3 scripts/wechat_apfs_dedupe.py --discover --source-dir ~/Documents
 ```
+输出会列出探测到的微信附件目录、附件总数、占盘体积、是否与源目录处于同一 APFS 卷，以及跳过的 iCloud 占位文件数。
 
-### 2. 干跑预览（只读，不改任何文件）
+#### 2. 干跑预览（只读，不修改任何文件）
 ```bash
 python3 scripts/wechat_apfs_dedupe.py --dry-run --full --source-dir ~/Documents
 ```
-*(若电脑上有多个微信账号，按 `--discover` 提示加上 `--target-dir "<你的微信附件路径>"`)*
+*(若本机存在多个微信账号目录，请按 `--discover` 输出加上 `--target-dir "<目标路径>"`)*
 
-### 3. 首次全量去重
+#### 3. 执行首次全量去重
 ```bash
 python3 scripts/wechat_apfs_dedupe.py --full --source-dir ~/Documents
 ```
 
-### 4. 配置每晚 `02:30` 自动增量去重（`launchd`）
-1. 将脚本复制到固定位置（如 `~/.local/bin/wechat_apfs_dedupe.py`）。
-2. 创建 `~/Library/LaunchAgents/com.user.wechat-apfs-dedupe.plist`（将 `<你的用户名>` 和 `<微信附件路径>` 替换为实际值）：
+#### 4. 配置每晚 `02:30` 自动增量去重（`launchd`）
+1. 将脚本复制到固定目录（如 `~/.local/bin/wechat_apfs_dedupe.py`）。
+2. 新建 `~/Library/LaunchAgents/com.user.wechat-apfs-dedupe.plist`（将 `<USER>` 与 `<WECHAT_FILE_DIR>` 替换为实际路径）：
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -148,13 +100,13 @@ python3 scripts/wechat_apfs_dedupe.py --full --source-dir ~/Documents
     <key>ProgramArguments</key>
     <array>
         <string>/usr/bin/python3</string>
-        <string>/Users/<你的用户名>/.local/bin/wechat_apfs_dedupe.py</string>
+        <string>/Users/<USER>/.local/bin/wechat_apfs_dedupe.py</string>
         <string>--recent-months</string>
         <string>2</string>
         <string>--source-dir</string>
-        <string>/Users/<你的用户名>/Documents</string>
+        <string>/Users/<USER>/Documents</string>
         <string>--target-dir</string>
-        <string><你的微信附件路径></string>
+        <string><WECHAT_FILE_DIR></string>
     </array>
     <key>StartCalendarInterval</key>
     <dict>
@@ -162,20 +114,21 @@ python3 scripts/wechat_apfs_dedupe.py --full --source-dir ~/Documents
         <key>Minute</key><integer>30</integer>
     </dict>
     <key>StandardOutPath</key>
-    <string>/Users/<你的用户名>/.local/state/wechat-apfs-dedupe/launchd.stdout.log</string>
+    <string>/Users/<USER>/.local/state/wechat-apfs-dedupe/launchd.stdout.log</string>
     <key>StandardErrorPath</key>
-    <string>/Users/<你的用户名>/.local/state/wechat-apfs-dedupe/launchd.stderr.log</string>
+    <string>/Users/<USER>/.local/state/wechat-apfs-dedupe/launchd.stderr.log</string>
 </dict>
 </plist>
 ```
 
-3. 加载并查看日志：
+3. 加载任务与查看日志：
 ```bash
+plutil -lint ~/Library/LaunchAgents/com.user.wechat-apfs-dedupe.plist
 launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.user.wechat-apfs-dedupe.plist
 tail -n 20 ~/.local/state/wechat-apfs-dedupe/dedupe.log
 ```
 
-4. 一键停用卸载：
+4. 一键停用与卸载：
 ```bash
 launchctl bootout "gui/$(id -u)/com.user.wechat-apfs-dedupe"
 rm ~/Library/LaunchAgents/com.user.wechat-apfs-dedupe.plist
@@ -183,14 +136,64 @@ rm ~/Library/LaunchAgents/com.user.wechat-apfs-dedupe.plist
 
 ---
 
-## 六、内置安全护栏
+## 基准实测效果（脱敏案例）
 
-- **只读源目录**：全程仅读取源目录文件大小与哈希，绝不修改、移动或删除源目录任何文件。
-- **严防 iCloud 自动下载**：在 `os.lstat` 与读取前双重拦截 `.icloud` 后缀和 `SF_DATALESS`（`0x40000000`）标志位。
-- **防传输撞车**：默认跳过修改时间在 5 分钟内（`--min-age-seconds 300`）的文件，避开正在收发中的附件。
-- **原子替换 + 二次 TOCTOU 复核**：先通过 `/bin/cp -c` 克隆到同目录临时文件，校验大小与 SHA-256、恢复权限与时间戳，并在 `os.replace` 前微秒级复核原目标未被改动。
-- **并发锁**：通过 `fcntl.flock` 防止定时任务与手动执行同时运行冲突。
-- **测试覆盖**：内置 10 项单元与破坏性反例测试（`python3 -m unittest -v scripts/test_wechat_apfs_dedupe.py`）。
+在一台开启了 iCloud“优化 Mac 储存空间”的 Apple Silicon Mac（APFS 数据卷，初始可用 `110 GiB`）上的实测数据：
+
+| 指标 | 实测数值 |
+| :--- | :--- |
+| 微信总目录（`xwechat_files`） | `162,472` 个文件，占盘 `43.80 GB` |
+| ├ 其中附件目录（`msg/file`） | `10,695` 个文件，占盘 `24.32 GB` |
+| └ 源目录（`~/Documents`） | `105,228` 个本地可用文件（自动跳过 `709,442` 个 iCloud 占位） |
+| 首次 `--full` 匹配替换 | **`1,000` 个文件（`4.10 GB`）**，失败 `0` |
+| ├ 与本地文档完全一致 | `977` 个（`3.96 GB`） |
+| └ 微信内部重复副本 | `23` 个（`141.78 MB`） |
+| 系统可用空间变化（`df -h`） | **`110 GiB` → `113 GiB`**（`Used` 从 `308 GiB` 降至 `306 GiB`） |
+| 每日增量运行（`--recent-months 2`） | 扫描近 2 月 `235` 个文件，命中状态缓存后静默退出 |
+
+---
+
+## 常见问题（FAQ）
+
+### 1. 修改或升级本地源文件后，微信里的历史文件会同步变化或失效吗？
+**不会同步变化，也不会失效。**
+APFS 写时复制会在本地文件发生修改时将变更写入新的物理数据块；微信聊天记录中保留的依然是发送当时的历史版本快照，两边都能正常打开。
+
+### 2. 删除本地源文件后，微信聊天记录里的附件会跟着消失吗？
+**不会。**
+只要微信沙盒内仍然保留着该文件的目录引用，底层物理数据块就不会被系统回收，聊天窗口内的附件依然完好可用。
+
+### 3. 在微信里打开并修改附件，会覆盖本地源文件吗？
+**不会。**
+同样触发写时复制，修改仅作用于微信沙盒内的独立副本，工作目录中的原文件不受任何影响。
+
+### 4. 在微信里删除附件或清理缓存，会删掉本地源文件吗？
+**不会。**
+清理操作仅移除微信侧的引用，本地工作目录中的原文件完全独立且安全。
+
+### 5. 开启了 iCloud“优化 Mac 储存空间”，云端占位文件能去重吗？
+**不能，且脚本会自动跳过它们。**
+已被释放回 iCloud 云端的文件在本地只占 0 字节数据块（带有 `SF_DATALESS` 标志或 `.icloud` 后缀），既没有本地物理块可供共享，强行读取还会触发 macOS 自动回下载塞满硬盘。对于原件已安全备份在 iCloud 或网盘的历史附件，直接在微信 **设置 → 存储空间管理** 中清理过期缓存即可。
+
+### 6. 如何彻底解决 Spotlight 搜索出多份同名副本的问题？
+打开 **系统设置 → 聚焦（Spotlight）→ 搜索隐私（Search Privacy...）**，点击左下角 `+`（按 `Command + Shift + G` 粘贴路径），添加以下目录：
+- 微信数据目录：`~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files`（旧版可添加 `com.tencent.xinWeChat`）
+- 第三方网盘目录：如 `~/Library/CloudStorage` 下的 Google Drive / OneDrive 映射目录
+
+添加后，Spotlight 与访达搜索**仅返回本地工作目录中的唯一原件**，不影响微信收发与网盘后台同步。
+
+### 7. 为什么去重后在访达（Finder）看微信文件夹“大小”没变？
+这是 APFS 克隆的正常表现：逻辑上每个文件依然显示完整的逻辑大小，实际释放的是整块硬盘的 **可用空间（Available）**，可通过终端执行 `df -h /System/Volumes/Data` 或在“系统设置 → 通用 → 储存空间”中核对可用容量变化。
+
+---
+
+## 测试验证
+
+仓库内置 10 项单元与破坏性反例测试（覆盖 APFS 克隆与改删隔离、5 分钟静默期、`.icloud` 与 `SF_DATALESS` 拦截、软链接跳过、同大小不同哈希、TOCTOU 变更中止、`cp -c` 失败回退、`flock` 并发锁、跨年月份边界与损坏状态文件恢复）：
+
+```bash
+python3 -m unittest -v scripts/test_wechat_apfs_dedupe.py
+```
 
 ## License
 
