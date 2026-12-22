@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from collections import defaultdict
 from datetime import datetime
 
@@ -52,6 +53,7 @@ WECHAT_DIR_PATTERNS = [
 
 SF_DATALESS = 0x40000000
 MONTH_DIR_RE = re.compile(r"^\d{4}-\d{2}$")
+ARCHIVE_EXTS = (".zip", ".rar", ".7z", ".tar", ".tgz", ".tar.gz")
 
 
 def fmt_bytes(n: int) -> str:
@@ -301,6 +303,84 @@ def save_state_atomic(state_file: str, state: dict[str, list[int]]) -> None:
         raise
 
 
+def find_extracted_archive_dirs(
+    target_dir: str,
+) -> list[tuple[str, str, str, int, int]]:
+    """Read-only: find subdirectories under target_dir likely extracted from same-dir archives."""
+    results: list[tuple[str, str, str, int, int]] = []
+    if not os.path.isdir(target_dir):
+        return results
+
+    for sub in sorted(os.scandir(target_dir), key=lambda e: e.name):
+        if not sub.is_dir(follow_symlinks=False) or sub.name.startswith("."):
+            continue
+        try:
+            entries = list(os.scandir(sub.path))
+        except OSError:
+            continue
+        dirs_by_name = {
+            e.name: e.path
+            for e in entries
+            if e.is_dir(follow_symlinks=False) and not e.name.startswith(".")
+        }
+        if not dirs_by_name:
+            continue
+        files_by_name = {
+            e.name: e.path
+            for e in entries
+            if e.is_file(follow_symlinks=False) and not e.name.startswith(".")
+        }
+        if not files_by_name:
+            continue
+
+        zip_tops_cache: dict[str, set[str]] = {}
+        for dname, dpath in sorted(dirs_by_name.items()):
+            matched_arc: str | None = None
+            for fname in files_by_name:
+                lower = fname.lower()
+                for ext in ARCHIVE_EXTS:
+                    if lower.endswith(ext):
+                        stem = fname[: -len(ext)]
+                        if dname == stem or dname.startswith(stem + " "):
+                            matched_arc = fname
+                            break
+                if matched_arc:
+                    break
+
+            if not matched_arc:
+                for fname, fpath in files_by_name.items():
+                    if not fname.lower().endswith(".zip"):
+                        continue
+                    if fname not in zip_tops_cache:
+                        try:
+                            with zipfile.ZipFile(fpath, "r") as zf:
+                                zip_tops_cache[fname] = {
+                                    n.split("/")[0] for n in zf.namelist() if n
+                                }
+                        except Exception:
+                            zip_tops_cache[fname] = set()
+                    if dname in zip_tops_cache[fname]:
+                        matched_arc = fname
+                        break
+
+            if matched_arc:
+                f_cnt = 0
+                d_bytes = 0
+                for dp, _, fns in os.walk(dpath):
+                    for fn in fns:
+                        fp = os.path.join(dp, fn)
+                        try:
+                            st = os.lstat(fp)
+                            if stat.S_ISREG(st.st_mode):
+                                f_cnt += 1
+                                d_bytes += st.st_blocks * 512
+                        except OSError:
+                            pass
+                results.append((sub.name, dpath, matched_arc, f_cnt, d_bytes))
+
+    return results
+
+
 def inspect_environment(source_dir: str) -> int:
     """Read-only environment inspection for interactive setup wizards."""
     targets = auto_detect_target_dirs()
@@ -355,10 +435,26 @@ def inspect_environment(source_dir: str) -> int:
                         f_bytes += st.st_size
                 except OSError:
                     pass
+        extracted = find_extracted_archive_dirs(t)
+        ext_bytes = sum(x[4] for x in extracted)
         print(
             f"  [{idx}] {t}\n"
-            f"      附件数={f_cnt}, 占盘={fmt_bytes(f_bytes)}, 与源目录同卷={same_vol}"
+            f"      附件数={f_cnt}, 占盘={fmt_bytes(f_bytes)}, 与源目录同卷={same_vol}, "
+            f"同目录解压残留={len(extracted)}个 ({fmt_bytes(ext_bytes)})"
         )
+    return 0
+
+
+def print_extracted_report(target_dir: str) -> int:
+    """Print read-only report of extracted archive folders in target_dir."""
+    items = find_extracted_archive_dirs(target_dir)
+    total_bytes = sum(x[4] for x in items)
+    print(f"扫描目录: {target_dir}")
+    print(f"匹配同目录压缩包的原地解压文件夹: {len(items)} 个, 合计 {fmt_bytes(total_bytes)}")
+    for month, dpath, arc, f_cnt, d_bytes in sorted(
+        items, key=lambda x: x[4], reverse=True
+    ):
+        print(f"  [{month}] {os.path.basename(dpath)}/ ({f_cnt}文件, {fmt_bytes(d_bytes)}) <-- {arc}")
     return 0
 
 
@@ -488,6 +584,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Read-only: detect WeChat attachment directories and check APFS/iCloud status",
     )
+    p.add_argument(
+        "--check-extracted",
+        action="store_true",
+        help="Read-only: list subdirectories likely extracted in-place from same-dir archives",
+    )
     p.add_argument("--source-dir", default=DEFAULT_SOURCE_DIR)
     p.add_argument("--target-dir", default=None)
     p.add_argument("--state-file", default=DEFAULT_STATE_FILE)
@@ -542,6 +643,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     else:
         args.target_dir = os.path.expanduser(args.target_dir)
+
+    if args.check_extracted:
+        return print_extracted_report(args.target_dir)
 
     setup_logging(args.log_file)
 

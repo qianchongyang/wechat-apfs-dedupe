@@ -32,6 +32,7 @@ python3 scripts/wechat_apfs_dedupe.py --discover --source-dir ~/Documents
    - 若探测到**多个账号目录**，必须列出路径和附件体积让用户选择，禁止猜测。
 2. **APFS 同卷校验**：确认 `与源目录同卷=True`。若不在同一 APFS 卷（例如微信或工作目录在外接非 APFS 硬盘），明确告知无法使用 APFS 克隆省空间并中止。
 3. **iCloud 存储状态**：向用户展示“本地可用文件数”与“iCloud 云端占位文件数”，并说明：**云端占位文件本地只占 0 字节，脚本会自动跳过它们，绝不会触发 iCloud 下载**。
+4. **压缩包原地解压残留（可选检查）**：若 `--discover` 显示 `同目录解压残留 > 0`，运行 `python3 scripts/wechat_apfs_dedupe.py --check-extracted --target-dir "<探测到的微信附件目录>"` 列出清单，告知用户这些是在访达中双击 `.zip` 原地解压留下的多余文件夹；仅在用户明确确认未在其中做过独立批注后，才引导或协助通过 macOS 废纸篓安全清理（严禁静默 `rm -rf`）。
 
 ---
 

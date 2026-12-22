@@ -81,6 +81,9 @@ python3 scripts/wechat_apfs_dedupe.py --dry-run --full --source-dir ~/Documents
 
 # 3. 执行首次全量去重（多微信账号按 --discover 输出追加 --target-dir）
 python3 scripts/wechat_apfs_dedupe.py --full --source-dir ~/Documents
+
+# 4. 只读检测“双击 .zip 原地解压”留下的冗余文件夹
+python3 scripts/wechat_apfs_dedupe.py --check-extracted
 ```
 
 <details>
@@ -152,7 +155,8 @@ rm ~/Library/LaunchAgents/com.user.wechat-apfs-dedupe.plist
 - **绝不触发 iCloud 下载**：双重拦截 `.icloud` 与 `SF_DATALESS`（`0x40000000`）云端占位文件。
 - **传输防撞车与并发锁**：跳过 5 分钟内修改的文件；`fcntl.flock` 防止多进程重入。
 - **原子替换**：临时目录 `cp -c` + SHA-256 复验 + 微秒级 TOCTOU 复核 + `os.replace`。
-- **测试覆盖**：内置 10 项单元与反例测试（`python3 -m unittest -v scripts/test_wechat_apfs_dedupe.py`）。
+- **解压残留只读检测**：支持 `--check-extracted` 识别微信目录内原地双击 `.zip` 解压出的同名文件夹，仅报告不擅自删除。
+- **测试覆盖**：内置 11 项单元与反例测试（`python3 -m unittest -v scripts/test_wechat_apfs_dedupe.py`）。
 
 ---
 

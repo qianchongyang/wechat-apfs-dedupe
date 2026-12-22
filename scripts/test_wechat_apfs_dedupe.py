@@ -202,6 +202,37 @@ class TestWechatApfsDedupe(unittest.TestCase):
         )
         self.assertEqual(detected, [str(wx1)])
 
+    def test_check_extracted_archive_dirs(self):
+        import zipfile
+
+        m_dir = self.dst / "2026-12"
+        m_dir.mkdir(parents=True)
+
+        # Case 1: stem match (foo.zip + foo/)
+        (m_dir / "pack.zip").write_bytes(b"fake zip")
+        ext1 = m_dir / "pack"
+        ext1.mkdir()
+        (ext1 / "doc.txt").write_bytes(b"hello" * 100)
+
+        # Case 2: zip internal top-level dir match (renamed(1).zip -> inner_dir/)
+        z2 = m_dir / "renamed(1).zip"
+        with zipfile.ZipFile(z2, "w") as zf:
+            zf.writestr("inner_dir/a.txt", "abc")
+        ext2 = m_dir / "inner_dir"
+        ext2.mkdir()
+        (ext2 / "a.txt").write_bytes(b"abc")
+
+        # Case 3 (negative): unrelated folder without matching archive
+        unrelated = m_dir / "normal_folder"
+        unrelated.mkdir()
+        (unrelated / "note.txt").write_bytes(b"keep me")
+
+        items = dedupe.find_extracted_archive_dirs(str(self.dst))
+        found_names = {os.path.basename(x[1]): x[2] for x in items}
+        self.assertEqual(found_names, {"pack": "pack.zip", "inner_dir": "renamed(1).zip"})
+        self.assertEqual(self._run(["--check-extracted"]), 0)
+        self.assertTrue(ext1.exists() and ext2.exists() and unrelated.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
